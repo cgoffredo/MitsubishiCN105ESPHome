@@ -659,33 +659,37 @@ void CN105Climate::updateAction() {
             // the field: AUTO_HEAT sub-mode, unit heating, HA cooling).
             // AUTO_LEADER / AUTO_ACTIVE / unknown still fall through.
             //
-            // PATCHED 2026-09-24: gate the direction on actual demand.
-            // This unit family reports operating:YES at the satisfied
-            // boundary (fan already dropped to thermal-off, power at the
-            // not-metering sentinel), so the operating bit alone
-            // mislabels satisfied-idle as active. Observed 2026-09-24:
-            // 15+ min of "Cooling" with room == target, fan at ultra-low,
-            // 0 W, compressor 0 Hz -- the unit knew it was not cooling.
-            // Direction now only counts as active while the room is on
-            // the demanding side of the target; at or past the target
-            // the action is IDLE. During a real call this is identical
-            // to the 2026-09-22 behavior.
+            // PATCHED 2026-09-28 (second): the AUTO_HEAT / AUTO_COOL windows
+            // exist in BOTH active and lingering forms and the sub-mode
+            // cannot tell them apart. Observed on this unit the same
+            // morning, 12 minutes apart: AUTO_HEAT while ACTIVELY heating
+            // (bridge's own power field 3,025W) and AUTO_HEAT lingering
+            // after the call (0W) -- only the power field separates them.
+            // The operating byte (data[4]) can't be the gate: it has read
+            // YES while idle and 0 while drawing 3kW, so
+            // setActionIfOperatingTo's internal operating check would veto
+            // both. Gate on the power field directly and set this->action
+            // explicitly. AUTO_LEADER / AUTO_ACTIVE resolve to IDLE:
+            // every AUTO_LEADER window observed (2026-09-19 idle;
+            // 2026-09-25 satisfied boundary) was NOT actively
+            // conditioning.
             const char* auto_sub = this->currentSettings.auto_sub_mode;
             if (auto_sub != nullptr) {
                 if (strcmp(auto_sub, "AUTO_HEAT") == 0) {
-                    if (this->getCurrentTemperature() < this->getTargetTemperature()) {
-                        this->setActionIfOperatingTo(climate::CLIMATE_ACTION_HEATING);
-                    } else {
-                        this->setActionIfOperatingTo(climate::CLIMATE_ACTION_IDLE);
-                    }
+                    this->action = (this->currentStatus.inputPower > 0.0f)
+                                       ? climate::CLIMATE_ACTION_HEATING
+                                       : climate::CLIMATE_ACTION_IDLE;
                     break;
                 }
                 if (strcmp(auto_sub, "AUTO_COOL") == 0) {
-                    if (this->getCurrentTemperature() > this->getTargetTemperature()) {
-                        this->setActionIfOperatingTo(climate::CLIMATE_ACTION_COOLING);
-                    } else {
-                        this->setActionIfOperatingTo(climate::CLIMATE_ACTION_IDLE);
-                    }
+                    this->action = (this->currentStatus.inputPower > 0.0f)
+                                       ? climate::CLIMATE_ACTION_COOLING
+                                       : climate::CLIMATE_ACTION_IDLE;
+                    break;
+                }
+                if (strcmp(auto_sub, "AUTO_LEADER") == 0 ||
+                    strcmp(auto_sub, "AUTO_ACTIVE") == 0) {
+                    this->setActionIfOperatingTo(climate::CLIMATE_ACTION_IDLE);
                     break;
                 }
                 if (strcmp(auto_sub, "AUTO_OFF") == 0 ||
