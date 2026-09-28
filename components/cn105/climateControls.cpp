@@ -659,45 +659,46 @@ void CN105Climate::updateAction() {
             // the field: AUTO_HEAT sub-mode, unit heating, HA cooling).
             // AUTO_LEADER / AUTO_ACTIVE / unknown still fall through.
             //
-            // PATCHED 2026-09-28 (second): the AUTO_HEAT / AUTO_COOL windows
-            // exist in BOTH active and lingering forms and the sub-mode
-            // cannot tell them apart. Observed on this unit the same
-            // morning, 12 minutes apart: AUTO_HEAT while ACTIVELY heating
-            // (bridge's own power field 3,025W) and AUTO_HEAT lingering
-            // after the call (0W) -- only the power field separates them.
-            // The operating byte (data[4]) can't be the gate: it has read
-            // YES while idle and 0 while drawing 3kW, so
-            // setActionIfOperatingTo's internal operating check would veto
-            // both. Gate on the power field directly and set this->action
-            // explicitly. AUTO_LEADER / AUTO_ACTIVE resolve to IDLE:
-            // every AUTO_LEADER window observed (2026-09-19 idle;
-            // 2026-09-25 satisfied boundary) was NOT actively
-            // conditioning.
+            // PATCHED 2026-09-28 (third): the sub-mode encoding on this
+            // unit does not match the component's documented map, in both
+            // directions:
+            //   AUTO_HEAT  = active heat AND lingering-after-heat (0W)
+            //   AUTO_LEADER = at rest AND active with no direction declared
+            //     (observed 2026-09-28 10:15: AUTO_LEADER + 1,015W +
+            //     13.7k BTU/h while actively cooling at room == target)
+            // The only reliable active/inactive signal across every window
+            // observed (2026-09-19 through 2026-09-28) is the power field.
+            // So: 0W -> IDLE for every sub-mode. Above 0W: trust declared
+            // direction (AUTO_HEAT/COOL); else temperature delta; else keep
+            // the previous direction through top-offs at the target line;
+            // else FAN -- "running, direction undeclared" -- because IDLE
+            // for a running unit is the one mislabel that keeps recurring.
             const char* auto_sub = this->currentSettings.auto_sub_mode;
             if (auto_sub != nullptr) {
+                if (this->currentStatus.inputPower <= 0.0f) {
+                    this->action = climate::CLIMATE_ACTION_IDLE;
+                    break;
+                }
                 if (strcmp(auto_sub, "AUTO_HEAT") == 0) {
-                    this->action = (this->currentStatus.inputPower > 0.0f)
-                                       ? climate::CLIMATE_ACTION_HEATING
-                                       : climate::CLIMATE_ACTION_IDLE;
+                    this->action = climate::CLIMATE_ACTION_HEATING;
                     break;
                 }
                 if (strcmp(auto_sub, "AUTO_COOL") == 0) {
-                    this->action = (this->currentStatus.inputPower > 0.0f)
-                                       ? climate::CLIMATE_ACTION_COOLING
-                                       : climate::CLIMATE_ACTION_IDLE;
+                    this->action = climate::CLIMATE_ACTION_COOLING;
                     break;
                 }
-                if (strcmp(auto_sub, "AUTO_LEADER") == 0 ||
-                    strcmp(auto_sub, "AUTO_ACTIVE") == 0) {
-                    this->setActionIfOperatingTo(climate::CLIMATE_ACTION_IDLE);
-                    break;
+                // AUTO_LEADER / AUTO_ACTIVE / anything else, with power > 0:
+                if (this->getCurrentTemperature() > this->getTargetTemperature()) {
+                    this->action = climate::CLIMATE_ACTION_COOLING;
+                } else if (this->getCurrentTemperature() < this->getTargetTemperature()) {
+                    this->action = climate::CLIMATE_ACTION_HEATING;
+                } else if (this->action == climate::CLIMATE_ACTION_HEATING ||
+                           this->action == climate::CLIMATE_ACTION_COOLING) {
+                    // keep previous direction during top-offs at the target line
+                } else {
+                    this->action = climate::CLIMATE_ACTION_FAN;
                 }
-                if (strcmp(auto_sub, "AUTO_OFF") == 0 ||
-                    strcmp(auto_sub, "AUTO_IDLE") == 0 ||
-                    strcmp(auto_sub, "AUTO_INACTIVE") == 0) {
-                    this->setActionIfOperatingTo(climate::CLIMATE_ACTION_IDLE);
-                    break;
-                }
+                break;
             }
             if (this->getCurrentTemperature() < this->getTargetTemperature()) {
                 this->setActionIfOperatingTo(climate::CLIMATE_ACTION_HEATING);
