@@ -43,7 +43,15 @@ namespace esphome {
             this->update();
         }
 
-        std::string HpUpTimeConnectionSensor::unique_id() { return get_mac_address() + "-uptime-hp_connection"; }
+        std::string HpUpTimeConnectionSensor::unique_id() {
+            // PATCHED 2026-12-10: get_mac_address() (the std::string free
+            // function) was removed from ESPHome core; get_mac_address_raw()
+            // is now void(uint8_t*). Use the core's own pretty-format helper,
+            // byte-identical to the old string (uppercase, colon-separated),
+            // so the published unique_id does not change.
+            std::array<char, MAC_ADDRESS_PRETTY_BUFFER_SIZE> mac_buf{};
+            return std::string(get_mac_address_pretty_into_buffer(mac_buf)) + "-uptime-hp_connection";
+        }
         void HpUpTimeConnectionSensor::dump_config() { LOG_SENSOR("", "Uptime Connection Sensor", this); }
 
     }  // namespace cn105
