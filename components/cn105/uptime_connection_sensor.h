@@ -1,25 +1,58 @@
-#pragma once
-
-#include "esphome/core/component.h"
-#include "esphome/components/sensor/sensor.h"
+#include "esphome/core/log.h"
+#include "esphome/core/helpers.h"
+#include "esphome/core/hal.h"
+#include "uptime_connection_sensor.h"
 
 namespace esphome {
     namespace cn105 {
 
-        class HpUpTimeConnectionSensor : public sensor::Sensor, public PollingComponent {
-        public:
-            void update() override;
-            std::string unique_id();
-            void dump_config() override;
+        static const char* const TAG = "uptime.connection.sensor";
+        
+        void HpUpTimeConnectionSensor::update() {
+            uint64_t now = this->get_uptime_ms_();
 
-            void start();           // connection established
-            void stop();            // connection lost
-        protected:
-            bool connected_{ false };
-            uint64_t uptime_accumulator_{ 0 };
-            uint64_t start_time_{ 0 };
-            
-            uint64_t get_uptime_ms_();
-        };
+            if (this->connected_) {
+                float seconds = (now - this->start_time_) / 1000.0f;
+                this->publish_state(seconds);
+            } else {
+                this->publish_state(0);
+            }
+        }
+
+        uint64_t HpUpTimeConnectionSensor::get_uptime_ms_() {
+            const uint32_t ms = millis();
+            const uint64_t ms_mask = (1ULL << 32) - 1ULL;
+            const uint32_t last_ms = this->uptime_accumulator_ & ms_mask;
+            if (ms < last_ms) {
+                this->uptime_accumulator_ += ms_mask + 1ULL;
+                ESP_LOGD(TAG, "Detected roll-over \xf0\x9f\xa6\x84");
+            }
+            this->uptime_accumulator_ &= ~ms_mask;
+            this->uptime_accumulator_ |= ms;
+            return this->uptime_accumulator_;
+        }
+
+        void HpUpTimeConnectionSensor::start() {
+            this->start_time_ = this->get_uptime_ms_();
+            this->connected_ = true;
+            this->update();
+        }
+
+        void HpUpTimeConnectionSensor::stop() {
+            this->connected_ = false;
+            this->update();
+        }
+
+        std::string HpUpTimeConnectionSensor::unique_id() {
+            // PATCHED 2026-12-10: get_mac_address() (the std::string free
+            // function) was removed from ESPHome core; get_mac_address_raw()
+            // is now void(uint8_t*). Use the core's own pretty-format helper,
+            // byte-identical to the old string (uppercase, colon-separated),
+            // so the published unique_id does not change.
+            std::array<char, MAC_ADDRESS_PRETTY_BUFFER_SIZE> mac_buf{};
+            return std::string(get_mac_address_pretty_into_buffer(mac_buf)) + "-uptime-hp_connection";
+        }
+        void HpUpTimeConnectionSensor::dump_config() { LOG_SENSOR("", "Uptime Connection Sensor", this); }
+
     }  // namespace cn105
 }  // namespace esphome
