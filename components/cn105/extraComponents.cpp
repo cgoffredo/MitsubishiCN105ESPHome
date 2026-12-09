@@ -279,7 +279,45 @@ void CN105Climate::set_remote_temp_source(esphome::sensor::Sensor* source) {
     // fix landed, while the unit still gets the table-snapped value.
     source->add_on_state_callback([this](float value) {
         this->remoteTemperatureLinear_ = value;
-        this->set_remote_temperature(this->fahrenheitSupport_.normalizeUiTemperatureToHeatpumpTemperature(value));
+
+        // PATCHED 2026-12-09: whole-degree-F hysteresis on the remote-temp
+        // snap. normalizeUiTemperatureToHeatpumpTemperature() rounds to the
+        // nearest whole-F table entry, and set_remote_temperature() re-sends
+        // every incoming sample to the unit immediately (#474) -- so a
+        // source hovering near an X.5F boundary flips the unit's room
+        // reading by a full ~0.9F (adjacent table entries) on plain sensor
+        // noise or the HA-side +/-0.1F keepalive nudge. Setpoints snap to
+        // the same table, so each flip crosses the satisfy threshold: the
+        // unit short-cycles full-blast/off instead of modulating. Observed
+        // 2026-12-08/09: BTU/h sawtooth, and "Current Temperature (from
+        // unit)" square-waving between exactly two adjacent whole-F levels.
+        // Deadband: hold the previous whole-F step until the linear value
+        // is at least 0.3F PAST the boundary in the new direction. Real
+        // moves of ~0.8F+ still cross; noise and the nudge cannot. Static
+        // local: single component instance, no header change.
+        if (!(value > 0.0f)) {
+            // NaN, zero, or negative: not a real temperature (NaN fails
+            // every comparison, so this catches it without <cmath>).
+            return;
+        }
+        float fahrenheit = value * 1.8f + 32.0f;      // linear F
+        int want = (int)(fahrenheit + 0.5f);          // nearest whole F (temps positive)
+        static float last_whole_f = -999.0f;          // -999: nothing accepted yet
+        if (last_whole_f > -100.0f && want != (int)last_whole_f) {
+            float boundary = (float)((int)fahrenheit) + 0.5f;
+            const float deadband = 0.3f;
+            float beyond = (want > (int)last_whole_f)
+                           ? (fahrenheit - boundary)     // climbing past boundary
+                           : (boundary - fahrenheit);    // falling past boundary
+            if (beyond < deadband) {
+                want = (int)last_whole_f;               // hold previous step
+            }
+        }
+        last_whole_f = (float)want;
+        // Feed normalize() the exact linear C of the chosen whole F so its
+        // round-trip resolves back to that same table entry.
+        float chosen_celsius = ((float)want - 32.0f) / 1.8f;
+        this->set_remote_temperature(this->fahrenheitSupport_.normalizeUiTemperatureToHeatpumpTemperature(chosen_celsius));
     });
 }
 
